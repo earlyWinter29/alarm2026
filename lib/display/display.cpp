@@ -2,6 +2,7 @@
 #include "../../include/config.h"
 #include "../watchdog/watchdog.h"
 #include "../audio/audio.h"
+#include "../led/led.h"
 #include <SPI.h>
 #include <esp_sleep.h>
 #include <driver/gpio.h>
@@ -24,6 +25,13 @@ static void epdBusyCallback(const void* p) {
         isAudioPlaying = loopAudio();
     }
     
+    // Il Light Sleep ferma il clock APB e con lui il PWM del LED: con la luce
+    // accesa il LED lampeggerebbe a ogni refresh. Allora si attende sveglia.
+    if (!isAudioPlaying && led_is_on()) {
+        delay(1);
+        return;
+    }
+
     // Se non c'è audio in riproduzione, possiamo dormire passivamente
     if (!isAudioPlaying) {
         // Leggiamo lo stato attuale del pin BUSY
@@ -44,6 +52,8 @@ static void epdBusyCallback(const void* p) {
         // Al risveglio (per cambio pin o timeout), disabilitiamo il wakeup 
         // per non interferire col normale funzionamento
         gpio_wakeup_disable((gpio_num_t)EPD_BUSY);
+        gpio_set_intr_type((gpio_num_t)EPD_BUSY, GPIO_INTR_DISABLE);
+        esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
     }
 }
 
@@ -80,5 +90,9 @@ void displayTestText(const char* text) {
         display.setCursor(10, 100);
         display.print(text);
     } while (display.nextPage());
+    display.hibernate();
+}
+
+void displayHibernate() {
     display.hibernate();
 }

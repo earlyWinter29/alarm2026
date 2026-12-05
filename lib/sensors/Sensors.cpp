@@ -1,3 +1,4 @@
+#include <esp_sleep.h>
 #include "Sensors.h"
 
 // Creazione degli oggetti globali per i sensori
@@ -15,6 +16,15 @@ void initSensors() {
     } else {
         Serial.println("[SENSOR] BME280 inizializzato con successo.");
         bmeValid = true;
+        // begin() lo lascia in modalità normale: misura senza sosta (~0.5 mA) anche
+        // durante lo sleep. In forced misura solo quando richiesto, poi dorme (~0.1 µA).
+        // Stessa sovracampionatura x16 di prima su temperatura e umidità; la pressione
+        // non è mai letta, quindi non si misura.
+        bme.setSampling(Adafruit_BME280::MODE_FORCED,
+                        Adafruit_BME280::SAMPLING_X16,   // temperatura
+                        Adafruit_BME280::SAMPLING_NONE,  // pressione
+                        Adafruit_BME280::SAMPLING_X16,   // umidità
+                        Adafruit_BME280::FILTER_OFF);
     }
 
     // 2. Inizializza RTC DS3231
@@ -33,9 +43,12 @@ void initSensors() {
         // Disabilita l'onda quadra sul pin SQW/INT e lo trasforma nel pin di trigger degli allarmi
         rtc.writeSqwPinMode(DS3231_OFF);
 
-        // Pulisce preventivamente eventuali allarmi rimasti "appesi" al riavvio
-        rtc.clearAlarm(1);
-        rtc.clearAlarm(2);
+        // Pulisce eventuali allarmi rimasti "appesi", ma solo al cold boot: dopo un
+        // risveglio EXT0 dal deep sleep il flag dell'Allarme 2 serve a far suonare la sveglia
+        if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_UNDEFINED) {
+            rtc.clearAlarm(1);
+            rtc.clearAlarm(2);
+        }
     }
 }
 

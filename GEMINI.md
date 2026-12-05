@@ -412,6 +412,16 @@ Dopo il refactoring e le correzioni, il sistema è stabile ma presenta alcuni pr
 - **Impatto:** Indipendentemente da ciò che è salvato in memoria o che l'utente seleziona nel menù, l'ESP32 non tenterà mai di connettersi al WiFi e sincronizzare l'orario, rendendo l'orologio soggetto alla naturale deriva hardware del quarzo (DS3231).
 - **Fix Suggerito:** Rimuovere o commentare la riga per permettere il normale flusso di caricamento da `Preferences`.
 
+### 13. Attesa della misura BME280 in forced mode (Basso, da testare)
+- **Problema:** Con il BME280 in forced mode (temperatura e umidità x16) ogni lettura tiene l'ESP32 sveglio ~200 ms al minuto (misurato sulla seriale tra `[WAKE] Lettura sensori` e `[SENSORS]`), contro i ~70 ms attesi dal datasheet.
+- **Impatto:** Il risparmio netto del forced mode scende da ~0.46 mA a ~0.3 mA (stime, non misurate).
+- **Fix Suggerito (da provare sulla scheda):** avviare la misura appena sveglio e leggerla a fine giro, oppure light sleep durante l'attesa. Verificare il tempo sveglio dai timestamp seriali.
+
+### 14. Altre ottimizzazioni consumi (da valutare)
+- **Hardware (il grosso):** LDO a basso consumo dalla 18650 al 3V3 al posto di MT3608 + AMS1117 (il boost solo per la striscia LED); togliere i LED di alimentazione di DevKit, DS3231 e modulo MOSFET; Tasto A su un pin RTC per usare il deep sleep tra un minuto e l'altro.
+- **Firmware:** SPI del display da 4 a 10-20 MHz (controllare a occhio che non si corrompa); CPU a 80 MHz nel giro del cambio minuto (da misurare); scansione BLE in assenza telefono (8 s al 100% ogni 15 min, ~0.9 mA medi).
+- **Da verificare:** i log mostrano `Batt=0%` (solo USB o taratura `bat_min`/`bat_max`).
+
 ---
 
 ## Verifica Corrispondenza Logica ed Elettrica
@@ -558,3 +568,23 @@ Al fine di modernizzare l'interfaccia utente superando i limiti dei font base e 
 - **Nuovo modulo `lib/logic`:** logica pura senza Arduino (batteria, prossima sveglia, finestra suoneria, snooze, curve LED/volume, macchina a stati pulsanti, decisione refresh UI, timeout del loop). I moduli hardware la richiamano.
 - **Deduplicazione:** menù (B corto/lungo condividono `changeSetting`/`editAlarm`), NTP (`applyNtpTime`), ora locale da RTC (`rtcLocalTime`), spegnimento WiFi; rimosso codice morto (`scanI2C`, `printTime`, `printEnvironment`, `displayFullRefresh`, `displayPartialRefresh`, `rtc_setupAlarm1_EveryMinute`).
 - **Test:** `pio test -e native` (vedi `test/README`), `python3 tools/check_size.py` per il peso. Log seriali, chiavi NVS e comportamento invariati.
+
+## Presenza telefono via BLE (20 Novembre 2026)
+- Ogni 15 minuti (`PRESENCE_INTERVAL_S`), da fermi sulla Home senza LED né A2DP, scansione BLE passiva fino a 8 s (`PRESENCE_SCAN_MS`) che si ferma al primo annuncio del telefono.
+- Il telefono annuncia indirizzi casuali (RPA): si riconoscono con il suo IRK (`PHONE_IRK` in `src/secrets.h`, gitignored). `rpaMatch()` in `lib/logic` (AES-128 puro, testato con FIPS-197 e il vettore `ah` del Bluetooth Core) prova l'IRK in entrambi gli ordini di byte e il log dice quale combacia.
+- Telefono assente: Allarme 1 (cambio minuto) disattivato, LED/amplificatore/pin display in hold, display in hibernate, deep sleep 15 min. Al risveglio dal timer `setup()` cerca solo il telefono e, se non c'è, torna a dormire senza toccare orologio, sensori o display.
+- Restano attivi in deep sleep: Allarme 2 (sveglie, EXT0) e Tasto B (EXT1). Il Tasto A (GPIO 21) non è un pin RTC e non può svegliare dal deep sleep.
+- Sicurezze: un tasto premuto fa ripartire i 15 minuti; senza almeno un avvistamento dal cold boot (IRK sbagliato) non va mai in deep sleep; se lo stack BT non parte il telefono conta come presente.
+- Modulo hardware: `lib/presence` (Bluedroid GAP, accende e spegne solo ciò che non era già acceso). Peso: +4336 B.
+
+## Fix crash e reboot loop del Light Sleep (4 Dicembre 2026)
+- Sintomo: dopo circa un minuto l'orologio sembrava spento. In realtà andava in panic (`Interrupt wdt timeout on CPU1`) e poi in reboot loop senza uscita, mentre il display teneva l'ultima immagine.
+- Causa 1: `gpio_wakeup_enable(..., GPIO_INTR_LOW_LEVEL)` in `goToLightSleep()` sovrascrive il tipo di interrupt del pin (FALLING/CHANGE diventa livello LOW) e l'interrupt resta acceso. Al secondo :00 l'Allarme 1 tiene INT del DS3231 a LOW e `rtc_isr` rientra senza fine. Ora `input_suspend_interrupts()` spegne gli interrupt dei pin prima dello sleep e `input_restore_interrupts()` li rimette a fronte dopo.
+- Causa 2: i registri GPIO sopravvivono al reset software, quindi il tipo a livello restava anche dopo il panic e il crash si ripeteva a ogni boot. `input_init()` ora azzera tipo, interrupt e wakeup dei pin prima di `attachInterrupt`.
+- Causa 3: `epdBusyCallback` (display) attivava un timer di wakeup da 100 ms senza mai spegnerlo: il Light Sleep successivo si svegliava subito con causa TIMER, scambiata per un cambio minuto (refresh in loop). Ora il timer si spegne dopo ogni attesa del display.
+- `initSensors()` cancella i flag degli allarmi del DS3231 solo al cold boot: dopo un risveglio EXT0 dal deep sleep serve il flag dell'Allarme 2 per far suonare la sveglia.
+
+## Interruttore "presenza telefono" nel menù (4 Dicembre 2026)
+- Impostazioni, ultima riga (indice 9): "Spegni se il telefono e' lontano", toggle. Salvato in NVS come `presence_off` (default: attiva).
+- Spenta, `presenceCheck()` non fa scansioni e azzera `presenceLastCheck`: alla riattivazione i 15 minuti ripartono da zero.
+- Nel test differenziale del menù la copia congelata (`test/legacy/menu_original.inc`) ha la stessa riga in più: è l'unica divergenza voluta dall'originale.

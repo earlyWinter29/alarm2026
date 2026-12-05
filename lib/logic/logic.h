@@ -73,6 +73,8 @@ struct ButtonFsm {
     bool stateA = false, stateB = false;
     bool handledA = false, handledB = false;
     bool comboHandled = false, inCombo = false;
+    // Istante in cui è iniziata la pressione dell'ultimo evento restituito da step()
+    int64_t eventStartUs = 0;
 
     // rawA/rawB: true se il tasto è premuto (pin LOW).
     InputEvent step(bool rawA, bool rawB, int64_t nowUs);
@@ -81,5 +83,29 @@ struct ButtonFsm {
         return !stateA && !stateB && pressTimeA == 0 && pressTimeB == 0 && !inCombo;
     }
 };
+
+// Filtro dei tasti premuti mentre lo schermo si aggiornava: l'utente non ne ha
+// visto l'effetto, quindi non devono accumularsi e scattare dopo il refresh.
+// Corto e combo corto contano dall'inizio della pressione, i lunghi da quando
+// scattano (dopo 800 ms tenuti). INPUT_RTC_WAKEUP passa sempre.
+struct InputGate {
+    int64_t cutoffUs = 0; // Fine dell'ultimo refresh dovuto a un tasto
+    void uiUpdated(int64_t nowUs) { cutoffUs = nowUs; }
+    bool accept(InputEvent e, int64_t startUs, int64_t emitUs) const;
+};
+
+// --- Presenza telefono (BLE) -----------------------------------------------
+// AES-128, solo cifratura (FIPS-197): è la funzione e() del Bluetooth Core.
+void aes128Encrypt(const uint8_t key[16], const uint8_t in[16], uint8_t out[16]);
+// Il telefono annuncia indirizzi casuali (RPA) che cambiano ogni ~15 min:
+// solo chi ha il suo IRK riconosce che sono suoi (Core Vol 3 Part H 2.2.2).
+// addr: 6 byte, il più significativo per primo (come lo riporta Bluedroid).
+// irk: 16 byte; viene provato anche in ordine inverso, perché macOS lo salva
+// nell'ordine in cui viaggia via radio.
+// Ritorna 1 se combacia l'IRK diretto, 2 se quello invertito, 0 se nessuno.
+uint8_t rpaMatch(const uint8_t irk[16], const uint8_t addr[6]);
+// Vero se sono passati almeno intervalS secondi dall'ultimo controllo
+// (o se l'orologio è tornato indietro dopo una sincronizzazione NTP).
+bool presenceCheckDue(uint32_t nowUtc, uint32_t lastCheckUtc, uint32_t intervalS);
 
 #endif // LOGIC_H
